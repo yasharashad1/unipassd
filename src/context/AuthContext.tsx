@@ -55,12 +55,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
-      (async () => {
-        const u = session?.user ?? null;
-        setUser(u ? { id: u.id, email: u.email ?? null } : null);
-        if (u) await loadProfile(u.id);
-        else setProfile(null);
-      })();
+      const u = session?.user ?? null;
+      setUser(u ? { id: u.id, email: u.email ?? null } : null);
+      // Do not call the Auth-backed data client synchronously in the SDK's auth callback.
+      window.setTimeout(() => {
+        if (!mounted) return;
+        if (u) void loadProfile(u.id);
+        else { setProfile(null); setUniversity(null); }
+      }, 0);
     });
 
     return () => {

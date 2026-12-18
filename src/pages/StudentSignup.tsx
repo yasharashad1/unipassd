@@ -4,6 +4,7 @@ import { Upload, CheckCircle2, Camera, Eye, EyeOff, X, Check } from 'lucide-reac
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { Button, Input, Alert, Card, Select } from '@/components/ui';
+import { EmailSignupCode, requestSignupCode, requireVerifiedSignup, signupError } from '@/components/EmailSignupCode';
 import type { University } from '@/lib/types';
 
 const PHOTO_GUIDE = [
@@ -14,7 +15,7 @@ const PHOTO_GUIDE = [
 ];
 
 export default function StudentSignup() {
-  const { user } = useAuth();
+  const { user, profile, sessionReady, refreshProfile } = useAuth();
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
   const [fullName, setFullName] = useState('');
@@ -40,8 +41,8 @@ export default function StudentSignup() {
   }, []);
 
   useEffect(() => {
-    if (user) navigate('/', { replace: true });
-  }, [user, navigate]);
+    if (user?.email) setEmail(user.email);
+  }, [user?.email]);
 
   const uni = universities.find((u) => u.id === universityId);
   const emailDomain = email.split('@')[1]?.toLowerCase() ?? '';
@@ -102,6 +103,20 @@ export default function StudentSignup() {
     setCardFile(f);
   }
 
+  async function beginEmail(e: React.FormEvent) {
+    e.preventDefault();
+    setErr(null);
+    if (!uni || !emailMatchesUni) { setErr('Use the approved email domain for your university.'); return; }
+    if (!user && !passwordValid) { setErr('Your password does not meet all the requirements yet.'); return; }
+    setBusy(true);
+    try {
+      const verified = await requestSignupCode(email, password, fullName);
+      setPassword('');
+      setStep(verified ? 3 : 2);
+    } catch (e) { setErr(signupError(e, 'Unable to request a verification code.')); }
+    finally { setBusy(false); }
+  }
+
   async function submit() {
     setErr(null);
     if (!uni) { setErr('Select your university.'); return; }
@@ -113,28 +128,12 @@ export default function StudentSignup() {
       setStep(1);
       return;
     }
-    if (!passwordValid) {
-      setErr('Your password does not meet all the requirements yet.');
-      setStep(1);
-      return;
-    }
     if (!photoFile || !cardFile) { setErr('Both a profile photo and your student ID document are required.'); return; }
     if (!gender) { setErr('Select your gender — it is verified from your documents and used for females-only events.'); return; }
 
     setBusy(true);
     try {
-      const { data, error } = await supabase.auth.signUp({
-        email: email.trim(),
-        password,
-        options: { data: { full_name: fullName.trim() } },
-      });
-      if (error) {
-        if (error.message.includes('already registered') || error.message.includes('already exists')) {
-          throw new Error('An account with this email already exists. Please sign in instead, or use a different email.');
-        }
-        throw error;
-      }
-      const uid = data.user!.id;
+      const uid = await requireVerifiedSignup(email);
 
       const avatarPath = `${uid}/avatar.${photoFile.type === 'image/png' ? 'png' : 'jpg'}`;
       const cardPath = `${uid}/student-card.${cardFile.type === 'application/pdf' ? 'pdf' : cardFile.type === 'image/png' ? 'png' : 'jpg'}`;
@@ -156,29 +155,35 @@ export default function StudentSignup() {
         if (submission?.error === 'student_id_taken') {
           throw new Error('This registration ID is already used by another student at your university. Check your student ID or contact support.');
         }
-        throw new Error('We could not submit your documents. Please try again.');
+        if (submission?.error === 'invalid_university_email') throw new Error('Your verified email does not match the selected university.');
+        if (submission?.error === 'application_already_exists') throw new Error('This account already has an application.');
+        throw new Error(submissionError?.message || 'We could not submit your documents. Please try again.');
       }
 
+      await refreshProfile();
       navigate('/verification-pending');
     } catch (e2) {
-      setErr(e2 instanceof Error ? e2.message : 'Signup failed. Try again.');
+      setErr(signupError(e2, 'Signup failed. Try again.'));
     } finally {
       setBusy(false);
     }
   }
+
+  if (!sessionReady) return <p className="p-8 text-center">Checking your account…</p>;
+  if (user && profile && (profile.role !== 'student' || profile.status !== 'pending' || profile.student_document_path || profile.student_card_url || profile.identity_document_path)) return <Card className="max-w-lg mx-auto my-10 p-6"><p>This account already has an application or a different role.</p><Link to="/" className="text-teal-600">Back to events</Link></Card>;
 
   return (
     <div className="min-h-[80vh] flex items-start justify-center px-4 py-10">
       <Card className="w-full max-w-lg p-7 animate-fade-up">
         <h1 className="font-display text-2xl font-bold text-navy-900 dark:text-white">Student registration</h1>
         <p className="text-sm text-surface-500 dark:text-surface-400 mt-1 mb-6">
-          Step {step} of 2 — {step === 1 ? 'your details' : 'photos & documents'}
+          Step {step} of 3 — {step === 1 ? 'your details' : step === 2 ? 'verify your email' : 'photos & documents'}
         </p>
 
         {err && <div className="mb-4"><Alert kind="error">{err}</Alert></div>}
 
         {step === 1 ? (
-          <form onSubmit={(e) => { e.preventDefault(); setStep(2); }} className="space-y-4">
+          <form onSubmit={beginEmail} className="space-y-4">
             <Input label="Full name" value={fullName} onChange={setFullName} required placeholder="Ayesha Khan" />
             <Input label="Student ID" value={studentId} onChange={setStudentId} required placeholder="e.g. 21K-1234" />
             <Select
@@ -205,6 +210,7 @@ export default function StudentSignup() {
               type="email"
               value={email}
               onChange={(v) => { setEmail(v); }}
+              disabled={!!user}
               onBlur={() => setEmailTouched(true)}
               required
               placeholder={uni ? `you@${uni.email_domains[0]}` : 'you@university.edu.pk'}
@@ -222,10 +228,10 @@ export default function StudentSignup() {
             )}
             {emailMatchesUni && (
               <div className="-mt-2 rounded-xl border border-emerald-200 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-900/30 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
-                <Check size={13} /> {uni.name} email verified
+                <Check size={13} /> {uni.name} email domain matches
               </div>
             )}
-            <div>
+            {!user && <div>
               <div className="relative">
                 <Input
                   label="Password"
@@ -254,14 +260,17 @@ export default function StudentSignup() {
                   ))}
                 </ul>
               )}
-            </div>
-            <Button type="submit" className="w-full" disabled={showEmailMismatch}>Continue</Button>
+            </div>}
+            <Button type="submit" className="w-full" loading={busy} disabled={busy || !emailMatchesUni || (!user && !passwordValid)}>{user ? 'Continue to documents' : 'Send verification code'}</Button>
             <p className="text-center text-sm text-surface-500 dark:text-surface-400">
               Already registered? <Link to="/login" className="font-semibold text-teal-600 dark:text-teal-400 hover:underline">Sign in</Link>
             </p>
           </form>
+        ) : step === 2 ? (
+          <EmailSignupCode email={email} onVerified={() => { setErr(null); setStep(3); }} onBack={() => { setErr(null); setStep(1); }} />
         ) : (
           <div className="space-y-5">
+            <Alert kind="success">Email verified. Submit your documents for admin approval.</Alert>
             <div className="rounded-xl border border-surface-200 dark:border-navy-600 p-4">
               <p className="text-sm font-semibold text-navy-800 dark:text-white mb-2 flex items-center gap-2"><Camera size={16} /> Profile photo guidelines</p>
               <ul className="text-xs text-surface-500 dark:text-surface-400 space-y-1">
@@ -313,7 +322,7 @@ export default function StudentSignup() {
 
             <div className="flex gap-3">
               <Button variant="secondary" onClick={() => setStep(1)} disabled={busy}>Back</Button>
-              <Button onClick={() => submit()} loading={busy} disabled={busy} className="flex-1">Create account</Button>
+              <Button onClick={() => submit()} loading={busy} disabled={busy} className="flex-1">Submit for verification</Button>
             </div>
           </div>
         )}

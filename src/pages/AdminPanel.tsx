@@ -31,7 +31,7 @@ export default function AdminPanel() {
     ]);
     const list = ((profs.data as unknown as ProfileRow[]) ?? []);
     setOrganizers(list.filter((p) => p.role === 'organizer'));
-    setStudents(list.filter((p) => p.role === 'student'));
+    setStudents(list.filter((p) => p.role === 'student' && (p.status !== 'pending' || !!p.student_document_path || !!p.student_card_url || !!p.pending_student_document_path)));
     setUniversities((unis.data as University[]) ?? []);
     const reps = await supabase.from('student_reports').select('*, profiles(full_name), events(name)').order('created_at', { ascending: false }).limit(100);
     setReports((reps.data as unknown as StudentReport[]) ?? []);
