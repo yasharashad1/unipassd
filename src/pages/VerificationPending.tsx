@@ -42,6 +42,15 @@ export default function VerificationPending() {
 
   if (!profile) return <Spinner label="Loading your account…" />;
 
+  if (profile.role === 'student' && profile.status === 'pending' && !profile.student_document_path && !profile.student_card_url && !profile.pending_student_document_path) {
+    return <Card className="max-w-lg mx-auto my-10 p-6 space-y-4">
+      <h1 className="font-display text-xl font-bold">Complete your registration</h1>
+      <p className="text-sm text-surface-500">Your account is not yet submitted for administrative approval. Finish your application and upload your documents.</p>
+      <Link to="/signup/student" className="block text-teal-600 font-semibold">Continue student registration</Link>
+      <Link to="/signup/organizer" className="block text-teal-600 font-semibold">Continue organizer registration</Link>
+    </Card>;
+  }
+
   const inGrace = profile.status === 'pending' && !!profile.rejection_deadline;
   const canReapply = profile.status === 'rejected' || profile.status === 'active' || inGrace;
 
